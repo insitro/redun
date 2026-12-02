@@ -258,6 +258,7 @@ def create_job_object(
     volumes: Optional[list[dict[str, Any]]] = None,
     volume_mounts: Optional[list[dict[str, Any]]] = None,
     ttl_seconds_after_finished: int = DEFAULT_TTL_SECONDS_AFTER_FINISHED,
+    runtime_class_name: Optional[str] = None,
 ) -> client.V1Job:
     """Creates a job object for redun job.
     https://github.com/kubernetes-client/python/blob/master/kubernetes/docs/V1Job.md
@@ -319,6 +320,7 @@ def create_job_object(
         containers=[container],
         affinity=affinity,
         volumes=volumes or None,
+        runtime_class_name=runtime_class_name,
     )
 
     labels = _stringify_values(labels)

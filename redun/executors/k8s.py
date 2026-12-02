@@ -160,6 +160,7 @@ def k8s_submit(
     env: Optional[dict[str, str]] = None,
     volumes: Optional[list[dict[str, Any]]] = None,
     volume_mounts: Optional[list[dict[str, Any]]] = None,
+    runtime_class_name: Optional[str] = None,
 ) -> kubernetes.client.V1Job:
     """Prepares and submits a k8s job to the API server"""
     requests: dict[str, Any] = {
@@ -190,6 +191,7 @@ def k8s_submit(
         env=env,
         volumes=volumes,
         volume_mounts=volume_mounts,
+        runtime_class_name=runtime_class_name,
     )
 
     if array_size > 1:
@@ -261,6 +263,7 @@ def get_k8s_job_options(job_options: dict) -> dict:
         "env",
         "volumes",
         "volume_mounts",
+        "runtime_class_name",
     ]
     return {key: job_options[key] for key in keys if key in job_options}
 
@@ -644,6 +647,8 @@ class K8SExecutor(Executor):
         # Add ephemeral_storage to default options if specified in config.
         if config.get("ephemeral_storage"):
             self.default_task_options["ephemeral_storage"] = config.get("ephemeral_storage")
+        if config.get("runtime_class_name"):
+            self.default_task_options["runtime_class_name"] = config.get("runtime_class_name")
         if config.get("annotations"):
             self.default_task_options["annotations"] = json.loads(config.get("annotations"))
         if config.get("k8s_labels"):

@@ -769,6 +769,22 @@ node_affinity = {
     }
 ```
 
+##### `runtime_class_name`
+
+An optional string that names a Kubernetes [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/) for the pod. It is unset by default. The RuntimeClass must already exist in the cluster. This can be overridden on a per task basis using task options. A RuntimeClass may add its own node selector, tolerations, and pod overhead, which combine with `node_affinity` and the task's resource requests.
+
+```ini
+runtime_class_name = microvm-sandbox
+```
+
+Task-level override example:
+
+```python
+@task(runtime_class_name="microvm-sandbox")
+def my_task():
+    ...
+```
+
 ##### `env`
 
 An optional JSON object that specifies environment variables to set in the container. Keys are variable names and values are variable values. This can be overridden on a per task basis using task options. When both executor-level and task-level env vars are specified, they are merged with task-level values taking precedence for variables with the same name.
