@@ -46,6 +46,7 @@ from redun.executors.k8s_utils import (
     DEFAULT_TTL_SECONDS_AFTER_FINISHED,
     K8SClient,
     create_job_object,
+    create_pod_failure_policy,
     create_resources,
 )
 from redun.executors.scratch import (
@@ -275,6 +276,54 @@ def test_k8s_submit_ttl_seconds_after_finished() -> None:
 
     assert default_job.spec.ttl_seconds_after_finished == DEFAULT_TTL_SECONDS_AFTER_FINISHED
     assert override_job.spec.ttl_seconds_after_finished == 120
+
+
+@pytest.mark.parametrize("timeout", [None, 0])
+def test__create_job_object__no_timeout__no_pod_failure_policy(timeout: int | None) -> None:
+    """Without a timeout the Job has no deadline, so pod disruptions still count as failures."""
+    job = create_job_object(timeout=timeout)
+
+    assert job.spec.active_deadline_seconds is None
+    assert job.spec.pod_failure_policy is None
+
+
+def test__create_job_object__timeout__ignores_pod_disruptions() -> None:
+    """A Job with a timeout gets a pod failure policy that ignores disrupted pods."""
+    job = create_job_object(timeout=120)
+
+    assert job.spec.active_deadline_seconds == 120
+    # Pod failure policies are only valid for pods that are never restarted in place.
+    assert job.spec.template.spec.restart_policy == "Never"
+    body = client.ApiClient().sanitize_for_serialization(job)
+    assert body["spec"]["podFailurePolicy"] == {
+        "rules": [
+            {
+                "action": "Ignore",
+                "onPodConditions": [{"type": "DisruptionTarget", "status": "True"}],
+            },
+        ],
+    }
+
+
+@mock_k8s
+def test__k8s_submit__timeout__pod_failure_policy() -> None:
+    """k8s_submit attaches the pod failure policy to singleton and array jobs with a timeout."""
+    k8s_client = redun.executors.k8s_utils.K8SClient()
+    k8s_client.batch.create_namespaced_job = Mock(side_effect=lambda body, namespace: body)  # ty: ignore[invalid-assignment]
+    submit_args = {
+        "k8s_client": k8s_client,
+        "command": ["echo", "test"],
+        "image": "test-image",
+        "namespace": "default",
+    }
+
+    no_timeout_job = redun.executors.k8s.k8s_submit(**submit_args)
+    singleton_job = redun.executors.k8s.k8s_submit(**submit_args, timeout=120)
+    array_job = redun.executors.k8s.k8s_submit(**submit_args, timeout=120, array_size=3)
+
+    assert no_timeout_job.spec.pod_failure_policy is None
+    assert singleton_job.spec.pod_failure_policy == create_pod_failure_policy()
+    assert array_job.spec.pod_failure_policy == create_pod_failure_policy()
 
 
 @task()

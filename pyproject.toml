@@ -1,6 +1,6 @@
 [project]
 name = "redun"
-version = "0.51.1"
+version = "0.52"
 description = "Yet another redundant workflow engine."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -55,7 +55,7 @@ dependencies = [
 [project.optional-dependencies]
 postgres = ["psycopg2>=2.8"]
 glue = ["pandas", "pyarrow", "pyspark"]
-k8s = ["kubernetes>=22.6"]
+k8s = ["kubernetes>=25.3"]
 google-batch = [
     "gcsfs>=2021.4.0",
     "google-cloud-batch>=0.2.0",
@@ -90,7 +90,7 @@ dev = [
     "pytest<9",
     "tox",
     "vcrpy<5",
-    "kubernetes==22.6",
+    "kubernetes==35.0.0",
     "google-cloud-batch==0.9.0",
     "google-cloud-compute==1.11.0",
     "urllib3<2",

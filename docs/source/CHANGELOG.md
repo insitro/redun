@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.52
+December 08, 2026
+
+* `#552` - feat(k8s): add pod failure policy when timeout is set
+* `#551` - [COMP-4233] Add runtime_class_name option to the k8s executor
+
 ## 0.51.1
 November 16, 2026
 

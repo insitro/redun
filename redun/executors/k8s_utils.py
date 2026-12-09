@@ -241,6 +241,43 @@ def _build_node_affinity(node_affinity: dict[str, Any]) -> client.V1Affinity:
     )
 
 
+def create_pod_failure_policy() -> client.V1PodFailurePolicy:
+    """Get a pod failure policy that doesn't count pod disruptions as failures.
+
+    Kubernetes marks pods it removes for its own reasons with the `DisruptionTarget` condition,
+    which covers the following cases:
+
+    - Scheduler preemption (e.g. DaemonSet pods with high priority landing on a nearly full node that
+        ends up pushing out an existing pod).
+    - API-initiated eviction (e.g. Karpenter consolidation or node drain).
+    - NoExecute taints (pods evicted due to node taints).
+    - Pod garbage collection.
+    - Kubelet node-pressure eviction.
+
+    With this policy the Job controller replaces such pods without counting them towards
+    `backoffLimit` (or `status.failed`), so infrastructure churn doesn't fail jobs that have no
+    retries. Container failures (non-zero exit codes, OOM kills) are not ignored and fail the Job
+    as before. Nothing limits how many disruptions are ignored, so `create_job_object` sets this
+    policy only on a Job with `activeDeadlineSeconds` (the task's `timeout`), which bounds the Job
+    however many pods it replaces.
+
+    See: https://kubernetes.io/docs/concepts/workloads/controllers/job/#pod-failure-policy
+    """
+    return client.V1PodFailurePolicy(
+        rules=[
+            client.V1PodFailurePolicyRule(
+                action="Ignore",
+                on_pod_conditions=[
+                    client.V1PodFailurePolicyOnPodConditionsPattern(
+                        type="DisruptionTarget",
+                        status="True",
+                    ),
+                ],
+            ),
+        ],
+    )
+
+
 def create_job_object(
     name: str = DEFAULT_JOB_PREFIX,
     image: str = "bash",
@@ -263,7 +300,6 @@ def create_job_object(
     """Creates a job object for redun job.
     https://github.com/kubernetes-client/python/blob/master/kubernetes/docs/V1Job.md
     Also creates necessary sub-objects"""
-
     # Container environment variables.
     container_env = []
 
@@ -315,6 +351,7 @@ def create_job_object(
 
     pod_spec = client.V1PodSpec(
         service_account_name=service_account_name,
+        # pod failure policy set below for a Job with a timeout requires "Never".
         restart_policy="Never",
         image_pull_secrets=[{"name": "regcred"}],
         containers=[container],
@@ -340,6 +377,7 @@ def create_job_object(
     )
     if timeout:
         spec.active_deadline_seconds = timeout
+        spec.pod_failure_policy = create_pod_failure_policy()
 
     # Instantiate the job object
     return client.V1Job(
