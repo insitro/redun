@@ -679,7 +679,31 @@ An optional string that specifies the default amount of ephemeral storage requir
 
 ##### `timeout`
 
-An optional integer that specifies the default time duration in seconds after which k8s will terminate the job. If not specified, no timeout is set and the job will run indefinitely (or until it completes or fails). This can be overridden on a per task basis using task options.
+An optional integer that specifies the default time duration in seconds after which k8s will
+terminate the job. If not specified, no timeout is set and the job will run indefinitely (or until
+it completes or fails). This can be overridden on a per task basis using task options.
+
+A job with a timeout also gets a [pod failure policy], so pods that Kubernetes removes for its own
+reasons are replaced without counting as a failed attempt. The policy ignores pods with the
+`DisruptionTarget` condition, which includes the following:
+
+- Scheduler preemption (e.g. DaemonSet pods with high priority landing on a nearly full node that
+    ends up pushing out an existing pod).
+- API-initiated eviction (e.g. Karpenter consolidation or node drain).
+- NoExecute taints (pods evicted due to node taints).
+- Pod garbage collection.
+- Kubelet node-pressure eviction.
+
+A pod that exceeds its own `ephemeral_storage` limit fails the job as usual. Evictions caused by
+node disk pressure, for example from pods that declare no `ephemeral_storage`, are ignored and
+replaced until timeout.
+
+Without a timeout, a single disruption can fail a job with `retries` set to 0. Container-level
+failures (non-zero exit codes, OOM kills) are not ignored as part of the failure policy and will
+fail the job normally.
+
+Requires Kubernetes 1.26 or newer (older API servers drop the policy, and disruptions count as
+failures).
 
 ##### `ttl_seconds_after_finished`
 
@@ -687,7 +711,9 @@ An integer (default: 14400, or four hours) that specifies how long Kubernetes re
 
 ##### `retries`
 
-An integer (default: 1) that specifies the default number of retries for failed jobs. This can be overridden on a per task basis using task options.
+An integer (default: 0) that specifies the default number of retries for failed jobs. This can be
+overridden on a per task basis using task options. For a job with a `timeout`, pods that
+Kubernetes disrupts (e.g. by preemption) do not count towards `retries`; see `timeout`.
 
 ##### `job_name_prefix`
 
@@ -769,6 +795,22 @@ node_affinity = {
     }
 ```
 
+##### `runtime_class_name`
+
+An optional string that names a Kubernetes [RuntimeClass](https://kubernetes.io/docs/concepts/containers/runtime-class/) for the pod. It is unset by default. The RuntimeClass must already exist in the cluster. This can be overridden on a per task basis using task options. A RuntimeClass may add its own node selector, tolerations, and pod overhead, which combine with `node_affinity` and the task's resource requests.
+
+```ini
+runtime_class_name = microvm-sandbox
+```
+
+Task-level override example:
+
+```python
+@task(runtime_class_name="microvm-sandbox")
+def my_task():
+    ...
+```
+
 ##### `env`
 
 An optional JSON object that specifies environment variables to set in the container. Keys are variable names and values are variable values. This can be overridden on a per task basis using task options. When both executor-level and task-level env vars are specified, they are merged with task-level values taking precedence for variables with the same name.
@@ -832,3 +874,5 @@ queue = my-queue
 s3_scratch = s3://bucket/redun/
 role = ${REDUN_ROLE}
 ```
+
+[pod failure policy]: https://kubernetes.io/docs/concepts/workloads/controllers/job/#pod-failure-policy

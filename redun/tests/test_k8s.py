@@ -46,6 +46,7 @@ from redun.executors.k8s_utils import (
     DEFAULT_TTL_SECONDS_AFTER_FINISHED,
     K8SClient,
     create_job_object,
+    create_pod_failure_policy,
     create_resources,
 )
 from redun.executors.scratch import (
@@ -275,6 +276,54 @@ def test_k8s_submit_ttl_seconds_after_finished() -> None:
 
     assert default_job.spec.ttl_seconds_after_finished == DEFAULT_TTL_SECONDS_AFTER_FINISHED
     assert override_job.spec.ttl_seconds_after_finished == 120
+
+
+@pytest.mark.parametrize("timeout", [None, 0])
+def test__create_job_object__no_timeout__no_pod_failure_policy(timeout: int | None) -> None:
+    """Without a timeout the Job has no deadline, so pod disruptions still count as failures."""
+    job = create_job_object(timeout=timeout)
+
+    assert job.spec.active_deadline_seconds is None
+    assert job.spec.pod_failure_policy is None
+
+
+def test__create_job_object__timeout__ignores_pod_disruptions() -> None:
+    """A Job with a timeout gets a pod failure policy that ignores disrupted pods."""
+    job = create_job_object(timeout=120)
+
+    assert job.spec.active_deadline_seconds == 120
+    # Pod failure policies are only valid for pods that are never restarted in place.
+    assert job.spec.template.spec.restart_policy == "Never"
+    body = client.ApiClient().sanitize_for_serialization(job)
+    assert body["spec"]["podFailurePolicy"] == {
+        "rules": [
+            {
+                "action": "Ignore",
+                "onPodConditions": [{"type": "DisruptionTarget", "status": "True"}],
+            },
+        ],
+    }
+
+
+@mock_k8s
+def test__k8s_submit__timeout__pod_failure_policy() -> None:
+    """k8s_submit attaches the pod failure policy to singleton and array jobs with a timeout."""
+    k8s_client = redun.executors.k8s_utils.K8SClient()
+    k8s_client.batch.create_namespaced_job = Mock(side_effect=lambda body, namespace: body)  # ty: ignore[invalid-assignment]
+    submit_args = {
+        "k8s_client": k8s_client,
+        "command": ["echo", "test"],
+        "image": "test-image",
+        "namespace": "default",
+    }
+
+    no_timeout_job = redun.executors.k8s.k8s_submit(**submit_args)
+    singleton_job = redun.executors.k8s.k8s_submit(**submit_args, timeout=120)
+    array_job = redun.executors.k8s.k8s_submit(**submit_args, timeout=120, array_size=3)
+
+    assert no_timeout_job.spec.pod_failure_policy is None
+    assert singleton_job.spec.pod_failure_policy == create_pod_failure_policy()
+    assert array_job.spec.pod_failure_policy == create_pod_failure_policy()
 
 
 @task()
@@ -1434,6 +1483,156 @@ def test_executor_node_affinity_override(
     assert "node_affinity" in k8s_submit_mock.call_args[1]
     assert k8s_submit_mock.call_args[1]["node_affinity"] == task_node_affinity
     assert k8s_submit_mock.call_args[1]["node_affinity"] != default_node_affinity
+
+    executor.stop()
+
+
+@mock_k8s
+def test__k8s_submit__with_runtime_class_name__sets_pod_spec_runtime_class_name() -> None:
+    k8s_client = redun.executors.k8s_utils.K8SClient()
+    k8s_client.batch.create_namespaced_job = Mock(side_effect=lambda body, namespace: body)  # ty: ignore[invalid-assignment]
+
+    job = redun.executors.k8s.k8s_submit(
+        k8s_client=k8s_client,
+        command=["echo", "test"],
+        image="test-image",
+        namespace="default",
+        job_name="test-job",
+        runtime_class_name="microvm-sandbox",
+    )
+
+    assert job.spec.template.spec.runtime_class_name == "microvm-sandbox"
+
+
+@mock_k8s
+def test__k8s_submit__without_runtime_class_name__leaves_pod_spec_runtime_class_unset() -> None:
+    k8s_client = redun.executors.k8s_utils.K8SClient()
+    k8s_client.batch.create_namespaced_job = Mock(side_effect=lambda body, namespace: body)  # ty: ignore[invalid-assignment]
+
+    job = redun.executors.k8s.k8s_submit(
+        k8s_client=k8s_client,
+        command=["echo", "test"],
+        image="test-image",
+        namespace="default",
+        job_name="test-job",
+    )
+
+    assert job.spec.template.spec.runtime_class_name is None
+
+
+@mock_s3
+@mock_k8s
+@patch("redun.executors.k8s.k8s_describe_jobs")
+@patch("redun.executors.k8s.k8s_submit")
+def test__executor_submit__with_task_runtime_class_name_option__passes_it_to_k8s_submit(
+    k8s_submit_mock: Mock, k8s_describe_jobs_mock: Mock
+) -> None:
+    k8s_describe_jobs_mock.return_value = []
+
+    scheduler = mock_scheduler()
+    executor = mock_executor(scheduler)
+    executor.start()
+
+    k8s_submit_mock.return_value = create_job_object(
+        name=DEFAULT_JOB_PREFIX + "-eval_hash",
+        uid="k8s-job-id",
+    )
+
+    expr = task1.options(runtime_class_name="microvm-sandbox")(10)
+    job = Job(task1, expr)
+    job.eval_hash = "eval_hash"
+    job.args = ((10,), {})
+    executor.submit(job)
+    wait_until(lambda: executor.arrayer.num_pending == 0)
+
+    assert k8s_submit_mock.call_args.kwargs["runtime_class_name"] == "microvm-sandbox"
+
+    executor.stop()
+
+
+@mock_k8s
+def test__executor_init__with_runtime_class_name_config__sets_default_task_option(
+    scheduler: Scheduler,
+) -> None:
+    config = Config(
+        {
+            "k8s_test_name": {
+                "type": "k8s",
+                "image": "image",
+                "scratch": "scratch_prefix",
+                "runtime_class_name": "microvm-sandbox",
+            },
+        },
+    )
+    executor = K8SExecutor("k8s_test_name", scheduler, config["k8s_test_name"])
+
+    assert executor.default_task_options["runtime_class_name"] == "microvm-sandbox"
+
+
+@mock_k8s
+def test__executor_init__without_runtime_class_name_config__omits_default_task_option(
+    scheduler: Scheduler,
+) -> None:
+    config = Config(
+        {
+            "k8s_test_name": {
+                "type": "k8s",
+                "image": "image",
+                "scratch": "scratch_prefix",
+            },
+        },
+    )
+    executor = K8SExecutor("k8s_test_name", scheduler, config["k8s_test_name"])
+
+    assert "runtime_class_name" not in executor.default_task_options
+
+
+@mock_s3
+@mock_k8s
+@patch("redun.executors.k8s.k8s_describe_jobs")
+@patch("redun.executors.k8s.k8s_submit")
+def test__executor_submit__task_option_overrides_config_runtime_class_name__uses_task_value(
+    k8s_submit_mock: Mock,
+    k8s_describe_jobs_mock: Mock,
+) -> None:
+    k8s_describe_jobs_mock.return_value = []
+
+    config = Config(
+        {
+            "k8s_test_name": {
+                "type": "k8s",
+                "image": "my-image",
+                "scratch": "s3://example-bucket/redun/",
+                "job_monitor_interval": 0.05,
+                "job_stale_time": 0.01,
+                "runtime_class_name": "default-runtime",
+            },
+        },
+    )
+
+    scheduler = mock_scheduler()
+    executor = K8SExecutor("k8s_test_name", scheduler, config["k8s_test_name"])
+    executor.get_jobs = Mock()  # ty: ignore[invalid-assignment]
+    executor.get_jobs.return_value = []
+
+    s3_client = boto3.client("s3", region_name="us-east-1")
+    s3_client.create_bucket(Bucket="example-bucket")
+
+    executor.start()
+
+    k8s_submit_mock.return_value = create_job_object(
+        name=DEFAULT_JOB_PREFIX + "-eval_hash",
+        uid="k8s-job-id",
+    )
+
+    expr = task1.options(runtime_class_name="microvm-sandbox")(10)
+    job = Job(task1, expr)
+    job.eval_hash = "eval_hash"
+    job.args = ((10,), {})
+    executor.submit(job)
+    wait_until(lambda: executor.arrayer.num_pending == 0)
+
+    assert k8s_submit_mock.call_args.kwargs["runtime_class_name"] == "microvm-sandbox"
 
     executor.stop()
 

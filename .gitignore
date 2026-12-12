@@ -15,3 +15,4 @@ _tmp_typing_test_*.py
 .claude
 .cursor
 .DS_Store
+.envrc
