@@ -104,6 +104,9 @@ def test_parse_tag_key_value_required() -> None:
         ("[10]", '"[10]"'),
         ('{"a": 1}', r'"{\"a\": 1}"'),
         (" hello ", '" hello "'),
+        ("[WIP]", '"[WIP]"'),
+        ("{x}", '"{x}"'),
+        ('"hello', r'"\"hello"'),
     ],
 )
 def test_format_tag_value(value: Any, text: str) -> None:
