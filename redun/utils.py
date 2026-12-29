@@ -134,8 +134,10 @@ def with_pickle_preview(raise_error: bool = False) -> Iterator[None]:
     num_pickle_preview_active = getattr(_local, "num_pickle_preview_active", 0)
     _local.num_pickle_preview_active = num_pickle_preview_active + 1
     _local.pickle_preview_raise_error = raise_error
-    yield
-    _local.num_pickle_preview_active -= 1
+    try:
+        yield
+    finally:
+        _local.num_pickle_preview_active -= 1
 
 
 def iter_nested_value_children(value: Any) -> Iterable[tuple[bool, Any]]:
