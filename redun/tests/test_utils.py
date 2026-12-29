@@ -33,7 +33,9 @@ from redun.utils import (
     map_nested_value,
     merge_dicts,
     pickle_dumps,
+    pickle_loads,
     pickle_preview,
+    with_pickle_preview,
 )
 
 T = TypeVar("T", int, float, str)
@@ -413,6 +415,30 @@ def test_pickle_preview_exception_multiple_args() -> None:
     assert str(error) == "Command failed (2): boom"
     assert error.stderr == "boom"
     assert error.returncode == 2
+
+
+def test_pickle_preview_error_does_not_leak_preview_mode() -> None:
+    """
+    A pickle preview that hits an error should not leave pickle_loads() in preview mode.
+    """
+    data = b"This is not a valid pickle file!"
+
+    # Errors swallowed by pickle_preview().
+    assert isinstance(pickle_preview(data), PreviewUnpicklable)
+    error_data = pickle_dumps(ErrorValue(MultiArgError("boom", 2)))
+    assert isinstance(pickle_preview(error_data), ErrorValue)
+
+    # Errors raised by pickle_preview() or within with_pickle_preview().
+    with pytest.raises(pickle.UnpicklingError):
+        pickle_preview(data, raise_error=True)
+    with pytest.raises(ValueError), with_pickle_preview():
+        raise ValueError("boom")
+
+    # Outside of a preview context, pickle_loads() should unpickle normally.
+    with pytest.raises(pickle.UnpicklingError):
+        pickle_loads(data)
+    with pytest.raises(TypeError):
+        pickle_loads(error_data)
 
 
 class Color(Enum):
